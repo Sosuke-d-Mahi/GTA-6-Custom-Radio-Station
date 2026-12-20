@@ -49,6 +49,9 @@ bool yt_started();
 // Needs yt_start first (an empty url list is fine).
 void yt_add(const std::string& url, std::function<void(std::vector<YtTrack>, std::string)> done, bool retry_tools=false);
 
+// Searches YouTube via yt-dlp ("ytsearchN:<query>"). Blocking; call from a worker thread.
+std::vector<YtTrack> yt_search(const std::string& query, int max_results = 8);
+
 // Independent of the downloader: resizing an existing cache never starts a network job.
 void yt_cache_init(const std::wstring& dir,int mb);
 void yt_set_cache_limit(int mb);

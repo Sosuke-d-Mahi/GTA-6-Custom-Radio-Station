@@ -46,11 +46,11 @@ if(MSVC)
     target_compile_definitions(gta6fm_decoders PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_library(gta6-custom-radio MODULE src/menu_ui.cpp src/menu_settings.cpp src/plugin.cpp src/menu_pause_row.cpp src/custom_logo.cpp src/logo_off.cpp src/radio_engine.cpp src/tags.cpp src/wheel_probe.cpp src/wheel_inject.cpp src/text_hook.cpp src/meta_hook.cpp src/song_hook.cpp src/overlay.cpp src/radio_volume_hook.cpp src/radio_objects.cpp src/game_audio.cpp src/ds_pad.cpp src/spotify_capture.cpp src/youtube.cpp src/plex.cpp src/server_music.cpp src/subsonic.cpp src/spotify.cpp src/apple_music.cpp src/apple_uia.cpp src/world_mix.cpp src/loudness.cpp src/level.cpp src/mf_audio.cpp src/shell_tags.cpp src/lyrics.cpp src/cover_art.cpp)
+add_library(gta6-custom-radio MODULE src/menu_ui.cpp src/menu_settings.cpp src/plugin.cpp src/menu_pause_row.cpp src/custom_logo.cpp src/logo_off.cpp src/radio_engine.cpp src/tags.cpp src/wheel_probe.cpp src/wheel_inject.cpp src/text_hook.cpp src/meta_hook.cpp src/song_hook.cpp src/overlay.cpp src/radio_volume_hook.cpp src/radio_objects.cpp src/game_audio.cpp src/ds_pad.cpp src/spotify_capture.cpp src/youtube.cpp src/phone_bridge.cpp src/plex.cpp src/server_music.cpp src/subsonic.cpp src/spotify.cpp src/apple_music.cpp src/apple_uia.cpp src/world_mix.cpp src/loudness.cpp src/level.cpp src/mf_audio.cpp src/shell_tags.cpp src/lyrics.cpp src/cover_art.cpp)
 # Ship the station artwork inside the ASI, never over a user's logo.png.
 configure_file(src/custom_logo.rc.in custom_logo.rc @ONLY)
 target_sources(gta6-custom-radio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/custom_logo.rc")
-target_link_libraries(gta6-custom-radio PRIVATE vise::sdk_cpp radio_native radio_pause_reader gta6fm_decoders winmm winhttp bcrypt normaliz ole32 gdi32 user32 windowsapp windowscodecs oleaut32 d3d11 dxgi mfplat mfreadwrite mfuuid propsys shell32)
+target_link_libraries(gta6-custom-radio PRIVATE vise::sdk_cpp radio_native radio_pause_reader gta6fm_decoders winmm winhttp ws2_32 bcrypt normaliz ole32 gdi32 user32 windowsapp windowscodecs oleaut32 d3d11 dxgi mfplat mfreadwrite mfuuid propsys shell32)
 target_compile_features(gta6-custom-radio PRIVATE cxx_std_20)
 target_compile_definitions(gta6-custom-radio PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 set_target_properties(gta6-custom-radio PROPERTIES

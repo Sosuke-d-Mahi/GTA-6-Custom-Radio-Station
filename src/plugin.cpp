@@ -40,6 +40,7 @@
 #include "ds_pad.hpp"
 #include "spotify_capture.hpp"
 #include "youtube.hpp"
+#include "phone_bridge.hpp"
 #include "plex.hpp"
 #include "subsonic.hpp"
 #include "spotify.hpp"
@@ -2084,6 +2085,120 @@ static void queue_youtube_read(const fm::Station &s,bool retry_tools=false) {
         g_yt_added.push_back({key,given.empty() ? std::move(name) : given,std::move(tracks),ticket});
     },retry_tools);
 }
+static int g_phone_station = -1;
+static unsigned long long g_phone_state_ms = 0;
+static unsigned long long g_phone_stations_ms = 0;
+
+static void phone_bridge_tick(bool in_vehicle)
+{
+    for (auto& c : fm::phone_bridge_pop_cmds()) {
+        if (c.type == "toggle") {
+            g_user_paused = !g_user_paused;
+            logf("phone-bridge: %s", g_user_paused ? "paused" : "playing");
+        } else if (c.type == "next") {
+            g_engine.next_track();
+            g_user_paused = false;
+            g_np_skip_ms = GetTickCount64();
+        } else if (c.type == "prev") {
+            g_engine.prev_track();
+            g_user_paused = false;
+            g_np_skip_ms = GetTickCount64();
+        } else if (c.type == "shuffle") {
+            g_cfg.shuffle = !g_cfg.shuffle;
+            g_engine.set_shuffle(g_cfg.shuffle);
+            note(g_cfg.shuffle ? "Shuffle on" : "Shuffle off");
+        } else if (c.type == "repeat") {
+            toggle_repeat("phone");
+        } else if (c.type == "volume") {
+            const int delta = c.absolute ? (c.value - g_engine.volume()) : c.value;
+            if (delta != 0) {
+                g_engine.change_volume(delta);
+                g_vol_ms = GetTickCount64();
+            }
+        } else if (c.type == "station") {
+            if (c.value >= 0 && c.value < static_cast<int>(g_engine.station_count()) && !g_engine.station_off(c.value)) {
+                g_engine.select_station(c.value);
+                g_user_paused = false;
+                remember_source();
+                g_source_ms = GetTickCount64();
+                if (g_cfg.now_playing) { g_np_src_ms = g_source_ms; g_np_src_seq = g_engine.now_playing_seq(); }
+            }
+        } else if (c.type == "play" && !c.id.empty()) {
+            if (!fm::yt_started()) fm::yt_start(&logf, yt_config(), {}, [](int, std::vector<fm::YtTrack>){});
+            fm::YtTrack tr;
+            tr.id = c.id;
+            tr.title = c.title.empty() ? c.id : c.title;
+            tr.artist = c.artist;
+            tr.duration = c.duration;
+            if (g_phone_station < 0) {
+                fm::Station s;
+                s.name = L"YT6 Phone";
+                s.url = "https://www.youtube.com/watch?v=" + c.id;
+                s.youtube = true;
+                g_phone_station = g_engine.add_station(s);
+                if (g_phone_station >= 0) source_ids[g_phone_station] = "phone";
+            }
+            if (g_phone_station >= 0) {
+                g_engine.set_station_off(g_phone_station, false);
+                g_engine.set_tracks(g_phone_station, {tr});
+                g_engine.select_station(g_phone_station);
+                g_user_paused = false;
+                g_source_ms = GetTickCount64();
+                if (g_cfg.now_playing) { g_np_src_ms = g_source_ms; g_np_src_seq = g_engine.now_playing_seq(); }
+                logf("phone-bridge: playing %s (%s)", tr.title.c_str(), tr.id.c_str());
+            }
+        }
+    }
+
+    const unsigned long long now = GetTickCount64();
+    if (now - g_phone_state_ms >= 200) {
+        g_phone_state_ms = now;
+        const fm::NowPlaying np = g_engine.now_playing();
+        const int si = g_engine.station_index();
+        const std::string sname = narrow(g_engine.station_name(si));
+        const bool live = g_custom_live || g_custom_here || (g_game_sound && !in_vehicle && fm::game_audio_custom_heard(10000));
+        int song_st = -1; std::wstring song_id; double song_pos = 0;
+        const bool has_song = g_engine.now_song(song_st, song_id, song_pos);
+        const std::string sid = has_song ? narrow(song_id) : std::string();
+        std::string js = "{";
+        js += "\"playing\":" + std::string((live && !g_user_paused) ? "true" : "false");
+        js += ",\"paused\":" + std::string(g_user_paused ? "true" : "false");
+        js += ",\"live\":" + std::string(live ? "true" : "false");
+        js += ",\"in_vehicle\":" + std::string(in_vehicle ? "true" : "false");
+        js += ",\"game_sound\":" + std::string(g_game_sound ? "true" : "false");
+        js += ",\"volume\":" + std::to_string(g_engine.volume());
+        js += ",\"shuffle\":" + std::string(g_cfg.shuffle ? "true" : "false");
+        js += ",\"repeat\":" + std::string(g_engine.repeat() ? "true" : "false");
+        js += ",\"station_index\":" + std::to_string(si);
+        js += ",\"station_count\":" + std::to_string(g_engine.visible_count());
+        js += ",\"station\":\"" + fm::phone_json_escape(sname) + "\"";
+        js += ",\"id\":\"" + fm::phone_json_escape(sid) + "\"";
+        js += ",\"title\":\"" + fm::phone_json_escape(np.title.empty() ? np.text : np.title) + "\"";
+        js += ",\"artist\":\"" + fm::phone_json_escape(np.title.empty() ? std::string() : np.artist) + "\"";
+        js += ",\"text\":\"" + fm::phone_json_escape(np.text) + "\"";
+        js += ",\"pos_s\":" + std::to_string(static_cast<int>(np.pos_s));
+        js += ",\"len_s\":" + std::to_string(static_cast<int>(np.len_s));
+        js += ",\"tools_ready\":" + std::string(fm::yt_tools_ready() ? "true" : "false");
+        js += "}";
+        fm::phone_bridge_set_state(js);
+    }
+    if (now - g_phone_stations_ms >= 1000) {
+        g_phone_stations_ms = now;
+        const size_t n = g_engine.station_count();
+        std::string js = "[";
+        bool first = true;
+        for (size_t i = 0; i < n; ++i) {
+            if (g_engine.station_off(static_cast<int>(i))) continue;
+            if (!first) js += ',';
+            first = false;
+            js += "{\"index\":" + std::to_string(i) +
+                  ",\"name\":\"" + fm::phone_json_escape(narrow(g_engine.station_name(static_cast<int>(i)))) + "\"}";
+        }
+        js += "]";
+        fm::phone_bridge_set_stations(js);
+    }
+}
+
 // On the game tick: links read since the last tick become music sources.
 void take_added_youtube()
 {
@@ -2465,6 +2580,7 @@ void VISE_CALL on_tick(void*, double dt)
                            (!pad_repeat_on_hold && pad_combo(g_cfg.pad_repeat))) && input;
     check_youtube_txt();
     take_added_youtube();
+    phone_bridge_tick(in_vehicle);
     take_server_lists();
     static double s_remember = 10.0;
     if ((s_remember -= dt) <= 0.0) { s_remember = 10.0; if (g_active) remember_position(false); }
@@ -3685,6 +3801,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     if (g_cfg.wheel_mode && (g_cfg.play_from_radios || g_game_sound)) fm::radio_objects_install(&logf);
     logf("custom-radio: remembered: last choice %s", g_last_custom ? "Custom" : "another station");
     g_engine_started = true;
+    fm::phone_bridge_start(&logf, 47619);
 
     // Custom's own logo: drawn into the hidden Thrillbilly station's logo slot (station_icon -1).
     if (g_cfg.wheel_mode && !g_cfg.custom_logo.empty()) {
@@ -3741,6 +3858,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     g_lyrics.stop();
     g_cover.stop();
     fm::yt_stop();
+    fm::phone_bridge_stop();
     fm::plex_stop();
     remember_position(true);
     fm::logo_off_stop();

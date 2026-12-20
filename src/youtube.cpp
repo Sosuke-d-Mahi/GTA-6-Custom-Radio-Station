@@ -781,6 +781,15 @@ void yt_stop()
 
 bool yt_tools_ready() { return g_ready; }
 
+std::vector<YtTrack> yt_search(const std::string& query, int max_results)
+{
+    if (query.empty() || g_quit || g_tools.empty()) return {};
+    if (!exists(g_tools + L"\\yt-dlp.exe")) return {};
+    if (max_results < 1) max_results = 1;
+    if (max_results > 20) max_results = 20;
+    return list("ytsearch" + std::to_string(max_results) + ":" + query);
+}
+
 bool yt_cached(const std::string& id, std::wstring& path)
 {
     if (SongCache* songs = server_songs(id)) return songs->cached(id, path);
