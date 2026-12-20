@@ -2088,9 +2088,89 @@ static void queue_youtube_read(const fm::Station &s,bool retry_tools=false) {
 static int g_phone_station = -1;
 static unsigned long long g_phone_state_ms = 0;
 static unsigned long long g_phone_stations_ms = 0;
+static unsigned g_phone_mix_ticket = 0;
+static int g_phone_mix_count = 0;
+static std::mutex g_phone_mix_mu;
+struct PhoneMixDone {
+    unsigned ticket = 0;
+    fm::YtTrack seed;
+    std::vector<fm::YtTrack> tracks;
+};
+static std::vector<PhoneMixDone> g_phone_mix_done;
+
+// Simple PC keyboard capture while the phone app's Search bar is active (no global hooks).
+static bool g_phone_typing = false;
+static std::string g_phone_typed;
+static int g_phone_submit_seq = 0;
+static bool g_phone_key_down[256] = {};
+
+static void phone_poll_keyboard()
+{
+    if (!g_phone_typing) {
+        std::memset(g_phone_key_down, 0, sizeof g_phone_key_down);
+        return;
+    }
+    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    auto edge = [](int vk) -> bool {
+        const bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+        const bool hit = down && !g_phone_key_down[vk];
+        g_phone_key_down[vk] = down;
+        return hit;
+    };
+    if (edge(VK_BACK)) {
+        if (!g_phone_typed.empty()) g_phone_typed.pop_back();
+    }
+    if (edge(VK_SPACE)) {
+        if (g_phone_typed.size() < 64 && !g_phone_typed.empty() && g_phone_typed.back() != ' ')
+            g_phone_typed += ' ';
+    }
+    if (edge(VK_RETURN)) {
+        if (!g_phone_typed.empty()) ++g_phone_submit_seq;
+    }
+    if (edge(VK_ESCAPE)) {
+        g_phone_typing = false;
+        return;
+    }
+    for (int vk = 'A'; vk <= 'Z'; ++vk) {
+        if (edge(vk) && g_phone_typed.size() < 64)
+            g_phone_typed += static_cast<char>(shift ? vk : (vk - 'A' + 'a'));
+    }
+    for (int vk = '0'; vk <= '9'; ++vk) {
+        if (edge(vk) && g_phone_typed.size() < 64)
+            g_phone_typed += static_cast<char>(vk);
+    }
+    if (edge(VK_OEM_MINUS) && g_phone_typed.size() < 64) g_phone_typed += '-';
+    if (edge(VK_OEM_PERIOD) && g_phone_typed.size() < 64) g_phone_typed += '.';
+}
+
+static void phone_apply_mix_results()
+{
+    std::vector<PhoneMixDone> done;
+    {
+        std::lock_guard<std::mutex> lk(g_phone_mix_mu);
+        done.swap(g_phone_mix_done);
+    }
+    for (auto& m : done) {
+        if (m.ticket != g_phone_mix_ticket || g_phone_station < 0 || m.tracks.empty()) continue;
+        std::vector<fm::YtTrack> queue;
+        queue.reserve(m.tracks.size() + 1);
+        queue.push_back(m.seed);
+        for (auto& t : m.tracks) {
+            if (t.id == m.seed.id || t.id.size() != 11) continue;
+            queue.push_back(std::move(t));
+            if (queue.size() >= 30) break;
+        }
+        g_phone_mix_count = static_cast<int>(queue.size());
+        g_engine.set_tracks(g_phone_station, std::move(queue));
+        logf("phone-bridge: auto-radio mix loaded (%d similar tracks)", g_phone_mix_count);
+    }
+}
 
 static void phone_bridge_tick(bool in_vehicle)
 {
+    phone_apply_mix_results();
+    phone_poll_keyboard();
+
     for (auto& c : fm::phone_bridge_pop_cmds()) {
         if (c.type == "toggle") {
             g_user_paused = !g_user_paused;
@@ -2099,21 +2179,26 @@ static void phone_bridge_tick(bool in_vehicle)
             g_engine.next_track();
             g_user_paused = false;
             g_np_skip_ms = GetTickCount64();
+            logf("phone-bridge: next track");
         } else if (c.type == "prev") {
             g_engine.prev_track();
             g_user_paused = false;
             g_np_skip_ms = GetTickCount64();
+            logf("phone-bridge: prev track");
         } else if (c.type == "shuffle") {
             g_cfg.shuffle = !g_cfg.shuffle;
             g_engine.set_shuffle(g_cfg.shuffle);
             note(g_cfg.shuffle ? "Shuffle on" : "Shuffle off");
+            logf("phone-bridge: shuffle %s", g_cfg.shuffle ? "on" : "off");
         } else if (c.type == "repeat") {
             toggle_repeat("phone");
+            logf("phone-bridge: repeat %s", g_engine.repeat() ? "on" : "off");
         } else if (c.type == "volume") {
             const int delta = c.absolute ? (c.value - g_engine.volume()) : c.value;
             if (delta != 0) {
                 g_engine.change_volume(delta);
                 g_vol_ms = GetTickCount64();
+                logf("phone-bridge: volume %d%%", g_engine.volume());
             }
         } else if (c.type == "station") {
             if (c.value >= 0 && c.value < static_cast<int>(g_engine.station_count()) && !g_engine.station_off(c.value)) {
@@ -2123,7 +2208,14 @@ static void phone_bridge_tick(bool in_vehicle)
                 g_source_ms = GetTickCount64();
                 if (g_cfg.now_playing) { g_np_src_ms = g_source_ms; g_np_src_seq = g_engine.now_playing_seq(); }
             }
+        } else if (c.type == "typing") {
+            g_phone_typing = c.value != 0;
+            std::memset(g_phone_key_down, 0, sizeof g_phone_key_down);
+            logf("phone-bridge: keyboard typing %s", g_phone_typing ? "ON" : "OFF");
+        } else if (c.type == "typing_clear") {
+            g_phone_typed.clear();
         } else if (c.type == "play" && !c.id.empty()) {
+            g_phone_typing = false;
             if (!fm::yt_started()) fm::yt_start(&logf, yt_config(), {}, [](int, std::vector<fm::YtTrack>){});
             fm::YtTrack tr;
             tr.id = c.id;
@@ -2139,19 +2231,35 @@ static void phone_bridge_tick(bool in_vehicle)
                 if (g_phone_station >= 0) source_ids[g_phone_station] = "phone";
             }
             if (g_phone_station >= 0) {
+                g_phone_mix_count = 1;
                 g_engine.set_station_off(g_phone_station, false);
+                // Put ONLY the chosen song in first so it ALWAYS starts immediately (even with shuffle on).
                 g_engine.set_tracks(g_phone_station, {tr});
-                g_engine.select_station(g_phone_station);
+                if (g_engine.station_index() == g_phone_station) {
+                    // Already on YT6 Phone: select_station() is a no-op, so force track reload!
+                    g_engine.next_track();
+                } else {
+                    g_engine.select_station(g_phone_station);
+                }
                 g_user_paused = false;
                 g_source_ms = GetTickCount64();
                 if (g_cfg.now_playing) { g_np_src_ms = g_source_ms; g_np_src_seq = g_engine.now_playing_seq(); }
                 logf("phone-bridge: playing %s (%s)", tr.title.c_str(), tr.id.c_str());
+
+                // Simple genre/vibe auto-next algorithm: fetch YouTube Music's own Mix (RD<id>) in background
+                // so Next / song end plays similar tracks without interrupting the current song.
+                const unsigned ticket = ++g_phone_mix_ticket;
+                const std::string mix_url = "https://www.youtube.com/watch?v=" + tr.id + "&list=RD" + tr.id;
+                fm::yt_add(mix_url, [ticket, tr](std::vector<fm::YtTrack> tracks, std::string) {
+                    std::lock_guard<std::mutex> lk(g_phone_mix_mu);
+                    g_phone_mix_done.push_back({ticket, tr, std::move(tracks)});
+                });
             }
         }
     }
 
     const unsigned long long now = GetTickCount64();
-    if (now - g_phone_state_ms >= 200) {
+    if (now - g_phone_state_ms >= 150) {
         g_phone_state_ms = now;
         const fm::NowPlaying np = g_engine.now_playing();
         const int si = g_engine.station_index();
@@ -2179,6 +2287,10 @@ static void phone_bridge_tick(bool in_vehicle)
         js += ",\"pos_s\":" + std::to_string(static_cast<int>(np.pos_s));
         js += ",\"len_s\":" + std::to_string(static_cast<int>(np.len_s));
         js += ",\"tools_ready\":" + std::string(fm::yt_tools_ready() ? "true" : "false");
+        js += ",\"mix_count\":" + std::to_string(g_phone_mix_count);
+        js += ",\"typing\":" + std::string(g_phone_typing ? "true" : "false");
+        js += ",\"typed\":\"" + fm::phone_json_escape(g_phone_typed) + "\"";
+        js += ",\"submit_seq\":" + std::to_string(g_phone_submit_seq);
         js += "}";
         fm::phone_bridge_set_state(js);
     }

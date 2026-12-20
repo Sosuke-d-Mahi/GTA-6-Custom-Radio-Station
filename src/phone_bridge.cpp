@@ -241,6 +241,15 @@ void handle_client(SOCKET client)
         c.value = std::atoi(query_param(query, "i").c_str());
         push_cmd(std::move(c));
         send_http(client, 200, "OK", "{\"ok\":true}");
+    } else if (path == "/typing") {
+        PhoneCmd c;
+        c.type = "typing";
+        c.value = std::atoi(query_param(query, "on").c_str()) ? 1 : 0;
+        push_cmd(std::move(c));
+        send_http(client, 200, "OK", "{\"ok\":true}");
+    } else if (path == "/typing_clear") {
+        push_cmd({"typing_clear"});
+        send_http(client, 200, "OK", "{\"ok\":true}");
     } else if (path == "/play") {
         const std::string id = query_param(query, "id");
         if (!valid_yt_id(id)) {
